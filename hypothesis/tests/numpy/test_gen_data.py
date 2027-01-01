@@ -520,6 +520,17 @@ def test_broadcastable_empty_shape(shape):
     assert shape == ()
 
 
+@pytest.mark.parametrize("base, side", [(0, 1), (1, 0)])
+def test_broadcast_zero_and_one(base, side):
+    bounds = dict(min_dims=1, max_dims=1, min_side=side, max_side=side)
+    assert find_any(nps.broadcastable_shapes((base,), **bounds)) == (side,)
+    shapes, result = find_any(
+        nps.mutually_broadcastable_shapes(num_shapes=2, base_shape=(base,), **bounds)
+    )
+    assert shapes == ((side,), (side,))
+    assert result == (0,)
+
+
 @settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(shape=ANY_SHAPE, data=st.data())
 def test_broadcastable_shape_bounds_are_satisfied(shape, data):

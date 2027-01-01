@@ -172,6 +172,24 @@ def valid_tuple_axes(
     ).map(tuple)
 
 
+def _max_broadcastable_dims(base_shape, min_dims, max_dims, min_side, max_side, strict):
+    # A singleton on either side can broadcast against any size, including zero.
+    if min_side <= 1 <= max_side:
+        return max_dims
+    for n, side in enumerate(reversed(base_shape)):
+        if n == max_dims:
+            break
+        if side != 1 and not min_side <= side <= max_side:
+            if not strict and n >= min_dims:
+                return n
+            bound = f"{max_dims=}" if strict else f"{min_dims=}"
+            raise InvalidArgument(
+                f"Given {base_shape=}, there are no broadcast-compatible "
+                f"shapes that satisfy {bound}, {min_side=}, and {max_side=}"
+            )
+    return max_dims
+
+
 @defines_strategy()
 def broadcastable_shapes(
     shape: Shape,
@@ -223,40 +241,9 @@ def broadcastable_shapes(
     order_check("dims", 0, min_dims, max_dims)
     order_check("side", 0, min_side, max_side)
 
-    if strict_check:
-        dims = max_dims
-        bound_name = "max_dims"
-    else:
-        dims = min_dims
-        bound_name = "min_dims"
-
-    # check for unsatisfiable min_side
-    if not all(min_side <= s for s in shape[::-1][:dims] if s != 1):
-        raise InvalidArgument(
-            f"Given shape={shape}, there are no broadcast-compatible "
-            f"shapes that satisfy: {bound_name}={dims} and min_side={min_side}"
-        )
-
-    # check for unsatisfiable [min_side, max_side]
-    if not (
-        min_side <= 1 <= max_side or all(s <= max_side for s in shape[::-1][:dims])
-    ):
-        raise InvalidArgument(
-            f"Given base_shape={shape}, there are no broadcast-compatible "
-            f"shapes that satisfy all of {bound_name}={dims}, "
-            f"min_side={min_side}, and max_side={max_side}"
-        )
-
-    if not strict_check:
-        # reduce max_dims to exclude unsatisfiable dimensions
-        for n, s in zip(range(max_dims), shape[::-1], strict=False):
-            if s < min_side and s != 1:
-                max_dims = n
-                break
-            if not (min_side <= 1 <= max_side or s <= max_side):
-                max_dims = n
-                break
-
+    max_dims = _max_broadcastable_dims(
+        shape, min_dims, max_dims, min_side, max_side, strict_check
+    )
     return MutuallyBroadcastableShapesStrategy(
         num_shapes=1,
         base_shape=shape,
@@ -448,40 +435,9 @@ def mutually_broadcastable_shapes(
             f"given signature={parsed_signature!r}"
         )
 
-    if strict_check:
-        dims = max_dims
-        bound_name = "max_dims"
-    else:
-        dims = min_dims
-        bound_name = "min_dims"
-
-    # check for unsatisfiable min_side
-    if not all(min_side <= s for s in base_shape[::-1][:dims] if s != 1):
-        raise InvalidArgument(
-            f"Given base_shape={base_shape}, there are no broadcast-compatible "
-            f"shapes that satisfy: {bound_name}={dims} and min_side={min_side}"
-        )
-
-    # check for unsatisfiable [min_side, max_side]
-    if not (
-        min_side <= 1 <= max_side or all(s <= max_side for s in base_shape[::-1][:dims])
-    ):
-        raise InvalidArgument(
-            f"Given base_shape={base_shape}, there are no broadcast-compatible "
-            f"shapes that satisfy all of {bound_name}={dims}, "
-            f"min_side={min_side}, and max_side={max_side}"
-        )
-
-    if not strict_check:
-        # reduce max_dims to exclude unsatisfiable dimensions
-        for n, s in zip(range(max_dims), base_shape[::-1], strict=False):
-            if s < min_side and s != 1:
-                max_dims = n
-                break
-            if not (min_side <= 1 <= max_side or s <= max_side):
-                max_dims = n
-                break
-
+    max_dims = _max_broadcastable_dims(
+        base_shape, min_dims, max_dims, min_side, max_side, strict_check
+    )
     return MutuallyBroadcastableShapesStrategy(
         num_shapes=num_shapes,
         signature=parsed_signature,
@@ -589,7 +545,7 @@ class MutuallyBroadcastableShapesStrategy(st.SearchStrategy):
             if len(base_shape) < dim_count or base_shape[dim] == 1:
                 # dim is unrestricted by the base-shape: shrink to min_side
                 dim_side = data.draw(self.side_strat)
-            elif base_shape[dim] <= self.max_side:
+            elif self.min_side <= base_shape[dim] <= self.max_side:
                 # dim is aligned with non-singleton base-dim
                 dim_side = base_shape[dim]
             else:
