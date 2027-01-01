@@ -238,6 +238,13 @@ def test_tz_aware_series_from_zoneinfo_timezone():
 
 
 @requires_pandas21
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York"])
+def test_zoneinfo_ns_series_can_generate_modern_dates(zone):
+    dtype = pd.DatetimeTZDtype(unit="ns", tz=zoneinfo.ZoneInfo(zone))
+    find_any(pdst.series(dtype=dtype), lambda s: (s.dt.year >= 1900).any())
+
+
+@requires_pandas21
 def test_variable_offset_timezones_stay_within_datetime_range():
     # Unlike fixed-offset timezones, zones whose UTC offset varies over time
     # resolve offsets through stdlib datetimes, so generated values must stay
@@ -342,12 +349,23 @@ def test_missing_values_in_string_series_stay_missing():
     [
         (st.datetimes(min_value=dt.datetime(2300, 1, 1)), "datetime64[ns]"),
         (st.dates(max_value=dt.date(1600, 1, 1)), "datetime64[ns]"),
+        (st.just(np.datetime64("2500-01-01")), "datetime64[ns]"),
+        (st.just("2500-01-01"), "datetime64[ns]"),
+        (st.just("2262-04-11T23:47:16.854775808"), "datetime64[ns]"),
         (st.timedeltas(min_value=dt.timedelta(days=200_000)), "timedelta64[ns]"),
     ],
 )
 def test_out_of_bounds_times_are_an_error(elements, dtype):
     with pytest.raises(InvalidArgument):
         check_can_generate_examples(pdst.series(elements=elements, dtype=dtype))
+
+
+@pytest.mark.parametrize("value", [pd.Timestamp.min.to_datetime64(), "NaT"])
+def test_can_use_datetime64_min_and_nat(value):
+    series = find_any(
+        pdst.series(elements=st.just(value), dtype="datetime64[ns]", index=st.just([0]))
+    )
+    assert series.equals(pd.Series([value], dtype="datetime64[ns]"))
 
 
 @pytest.mark.parametrize("unit", ["ns", "M"])

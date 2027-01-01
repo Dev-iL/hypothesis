@@ -101,16 +101,15 @@ def tz_default_elements(tz_dtype):
     """Default element strategy for a :class:`~pandas.DatetimeTZDtype`: naive
     ``datetime64[unit]`` values, interpreted as UTC instants.
 
-    With a constant-offset timezone these cover the dtype's representable
-    range, staying a day inside the int64 bounds because pandas' internal
-    conversions - e.g. when accessing an element - can otherwise overflow.
-    All other timezones resolve their UTC offsets through stdlib datetimes,
-    as does pandas when displaying values, so for those we instead keep each
-    instant a day inside Python's representable range.
+    Stay a day inside the int64 bounds because pandas' internal conversions
+    - e.g. when accessing an element - can otherwise overflow. For timezones
+    that resolve their UTC offsets through stdlib datetimes, also stay a day
+    inside Python's representable range.
     """
     unit = tz_dtype.unit
     day = int(np.timedelta64(1, "D") // np.timedelta64(1, unit))
-    if has_constant_offset(tz_dtype.tz):
+    # At nanosecond resolution the entire int64 range fits in Python datetimes.
+    if unit == "ns" or has_constant_offset(tz_dtype.tz):
         lo, hi = -(2**63) + 1 + day, 2**63 - 1 - day
     else:
         lo = int(np.datetime64(datetime.min + timedelta(days=1), unit).astype(np.int64))
@@ -234,10 +233,18 @@ def elements_and_dtype(elements, dtype, source=None):
                     f"{type(value).__name__} to dtype {dtype.str}"
                 ) from None
 
-            if dtype.kind in "mM" and isinstance(value, (date, timedelta)):
+            if (
+                dtype.kind == "M"
+                and isinstance(value, (date, np.datetime64, str, bytes))
+            ) or (dtype.kind == "m" and isinstance(value, timedelta)):
                 # Numpy silently wraps around on overflow, by much more than a year
                 days = np.array([value], dtype=f"{dtype.kind}8[D]")[0]
-                if abs(result.astype(days.dtype) - days) > np.timedelta64(366, "D"):
+                # result.astype() can itself overflow near the int64 minimum.
+                result_days = np.array([result], dtype=days.dtype)[0]
+                if not np.isnat(days) and (
+                    np.isnat(result)
+                    or abs(result_days - days) > np.timedelta64(366, "D")
+                ):
                     raise InvalidArgument(
                         f"{name}={value!r} is out of bounds for dtype {dtype.str}. "
                         "Consider passing min_value and max_value to your elements "
