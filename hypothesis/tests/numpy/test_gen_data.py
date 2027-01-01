@@ -1369,6 +1369,29 @@ def test_imprecise_elements_are_an_error(dtype, elements):
         check_can_generate_examples(nps.arrays(dtype, 3, elements=elements))
 
 
+@pytest.mark.parametrize(
+    "dtype, value",
+    [
+        ("U", "a\0"),
+        ("S", b"a\0"),
+        (np.float64, np.int64(2**53 + 1)),
+        (np.float64, np.uint64(2**53 + 1)),
+    ],
+)
+def test_unrepresentable_fill_is_an_error(dtype, value):
+    strategy = nps.arrays(dtype, 1, elements=st.nothing(), fill=st.just(value))
+    with pytest.raises(InvalidArgument, match="cannot be represented"):
+        check_can_generate_examples(strategy)
+
+
+@pytest.mark.parametrize("integer", [np.int64, np.uint64])
+def test_unique_arrays_reject_rounded_duplicates(integer):
+    elements = st.sampled_from([integer(2**53), integer(2**53 + 1)])
+    strategy = nps.arrays(np.float64, 2, elements=elements, unique=True)
+    with pytest.raises(InvalidArgument, match="cannot be represented"):
+        check_can_generate_examples(strategy)
+
+
 @given(nps.arrays("float32", 10, elements=st.floats(1, 2, width=32), unique=True))
 def test_unique_float32_arrays_are_unique(arr):
     assert len(set(arr.tolist())) == 10
@@ -1386,6 +1409,8 @@ def test_elements_kwargs_are_used_for_time_dtypes_without_units(dtype):
     "dtype, elements",
     [
         (np.float32, st.floats(0, 1)),
+        # Just past a float32 midpoint, rounding via float64 changes the result.
+        (np.float32, st.builds(np.int64, st.just(2**60 + 2**36 + 1))),
         (np.float16, st.floats(0, 1)),
         (np.complex64, st.complex_numbers(max_magnitude=1)),
         (np.float64, st.integers(2**53 + 1, 2**60)),

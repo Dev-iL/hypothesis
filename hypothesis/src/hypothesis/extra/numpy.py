@@ -285,13 +285,17 @@ class ArrayStrategy(st.SearchStrategy):
                 f"{result.dtype!r} - possible mismatch of time units in dtypes?"
             ) from err
 
+        original = val
         stored = result[idx]
-        if self.dtype.kind in "fc" and not isinstance(val, np.generic):
-            # NumPy 2 casts a Python scalar to the dtype of the array scalar it
-            # is compared to, which would hide any loss of precision.
-            stored = stored.item()
+        if self.dtype.kind in "fc":
+            # Compare Python scalars so NumPy can't hide precision loss by
+            # rounding the original value (e.g. int64 to float64) again.
+            if isinstance(val, np.integer):
+                original = val.item()
+            if not isinstance(original, np.generic):
+                stored = stored.item()
         try:
-            elem_changed = self._check_elements and val != stored and val == val
+            elem_changed = self._check_elements and original != stored and val == val
         except Exception as err:  # pragma: no cover
             # This branch only exists to help debug weird behaviour in Numpy,
             # such as the string problems we had a while back.
@@ -441,8 +445,6 @@ class ArrayStrategy(st.SearchStrategy):
                     shape=1, dtype=object if unsized_string_dtype else self.dtype
                 )
                 self.set_element(data.draw(self.fill), one_element, 0, fill=True)
-                if unsized_string_dtype:
-                    one_element = one_element.astype(self.dtype)
                 fill_value = one_element[0]
                 if self.unique:
                     try:
