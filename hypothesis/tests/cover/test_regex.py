@@ -178,6 +178,32 @@ def test_literals_with_ignorecase(pattern):
     find_any(strategy, lambda s: s == "A")
 
 
+def test_bytes_literal_with_ignorecase():
+    strategy = st.from_regex(re.compile(b"a", re.IGNORECASE), fullmatch=True)
+    find_any(strategy, lambda s: s == b"A")
+
+
+@pytest.mark.parametrize(
+    "pattern, alphabet",
+    [
+        ("a", "A"),
+        ("İ", "i"),
+        ("k", "K"),
+        ("Σ", "ς"),
+        ("ß", "ẞ"),
+        ("i", "İ"),
+        ("ı", "İ"),
+        ("[a-z]", "ſ"),
+        ("[Σx]", "ς"),
+    ],
+)
+def test_ignorecase_with_only_alternate_case_in_alphabet(pattern, alphabet):
+    regex = re.compile(pattern, re.IGNORECASE)
+    assert regex.fullmatch(alphabet)
+    strategy = st.from_regex(regex, alphabet=alphabet, fullmatch=True)
+    assert find_any(strategy) == alphabet
+
+
 @pytest.mark.parametrize(
     "pattern", [re.compile("\\A[^a][^b]\\Z", re.IGNORECASE), "(?i)\\A[^a][^b]\\Z"]
 )
@@ -565,6 +591,10 @@ def test_can_pass_collections_for_alphabet(alphabet):
         (".", st.just("\n")),
         ("[^a]+", st.just("a")),
         ("[a-z]", st.just("0")),
+        ("(?ai)k", "K"),
+        ("(?i)ß", "s"),
+        ("(?i)[^k]", "K"),
+        ("(?i)[^a-z]", "ſ"),
     ],
 )
 def test_charsets_which_match_nothing_in_the_alphabet(pattern, alphabet):

@@ -13,6 +13,7 @@ import re
 import re._constants as sre
 import re._parser as sre_parse
 from dataclasses import dataclass
+from functools import cache
 from re import Pattern
 from typing import Any
 
@@ -117,6 +118,21 @@ class Context:
     flags: re.RegexFlag
 
 
+@cache
+def _cased_characters() -> str:
+    # Besides letters, these include a combining mark, Roman numerals, and
+    # circled letters. Avoid scanning all of Unicode for each literal.
+    candidates = charmap.query(categories=("Lu", "Ll", "Lt", "Mn", "Nl", "So"))
+    return "".join(c for c in map(chr, candidates) if c.lower() != c.upper())
+
+
+@cache
+def _case_variants(c: str) -> str:
+    # Only called for cased characters. swapcase() misses matches such as
+    # 'k' and the Kelvin sign, so ask the regex engine for all of them.
+    return "".join(re.findall(re.escape(c), _cased_characters(), re.IGNORECASE))
+
+
 class CharactersBuilder:
     """Helper object that collects the members of a regex character class
     and produces a strategy for the class.
@@ -151,21 +167,7 @@ class CharactersBuilder:
             intervals = charmap.query() - intervals
         # and finally we take the intersection with our alphabet
         intervals &= self._alphabet.intervals
-        strategy = _intervals_to_strategy(intervals, description="This character class")
-        if self._negate and self._flags & re.IGNORECASE:
-            # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
-            # 'k' matches the Kelvin sign '\u212a', and 's' matches the long s
-            # '\u017f'.  The intervals above only exclude each listed member
-            # and its swapcase, so such characters would be generated even
-            # though they match the class.  Ask the regex engine instead,
-            # mirroring the NOT_LITERAL fix for single-char negation.
-            excluded = "".join(sorted(self._whitelist_chars))
-            if excluded:
-                loc_flags = self._flags & (re.IGNORECASE | re.ASCII)
-                strategy = strategy.filter(
-                    re.compile(f"[^{re.escape(excluded)}]", loc_flags).fullmatch
-                )
-        return strategy
+        return _intervals_to_strategy(intervals, description="This character class")
 
     def add_category(self, category):
         """Update unicode state to match sre_parse object ``category``."""
@@ -205,26 +207,19 @@ class CharactersBuilder:
     def add_char(self, c: str) -> None:
         """Add given char to the whitelist."""
         self._whitelist_chars.add(c)
-        # A character class only ever matches one character, but swapcase() can
-        # return two: for '\u0130' it's 'i\u0307', of which only the 'i' matches.
-        swapped = c.swapcase()[:1]
-        if (
-            self._flags & re.IGNORECASE
-            and swapped != c
-            and re.match(
-                re.escape(c), swapped, flags=re.IGNORECASE | (self._flags & re.ASCII)
-            )
-            is not None
-        ):
-            # Note that under re.ASCII non-ascii characters do not case-fold at all.
-            self._whitelist_chars.add(swapped)
+        if self._flags & re.IGNORECASE:
+            if self._flags & re.ASCII:
+                if c.isascii():
+                    self._whitelist_chars.add(c.swapcase())
+            elif c.lower() != c.upper():
+                self._whitelist_chars.update(_case_variants(c))
 
 
 class BytesBuilder(CharactersBuilder):
     def __init__(self, *, negate: bool = False, flags: re.RegexFlag = re.RegexFlag(0)):
         self._whitelist_chars = set()
         self._negate = negate
-        self._flags = flags
+        self._flags = flags | re.ASCII  # bytes patterns only fold ASCII letters
         self._alphabet = None
         self.code_to_char = int_to_byte
 
@@ -439,48 +434,26 @@ def _strategy(
         # Single code
         code, value = codes
         if code == sre.LITERAL:
+            if context.flags & re.IGNORECASE:
+                # Expand case variants before intersecting with the alphabet.
+                return recurse((sre.IN, [codes]))
             # Regex 'a' (single char)
             c = to_char(value)
             if chars_not_in_alphabet(alphabet, c):
                 raise IncompatibleWithAlphabet(
                     f"Literal {c!r} is not in the specified alphabet"
                 )
-            if (
-                context.flags & re.IGNORECASE
-                and c != c.swapcase()
-                and re.match(
-                    re.escape(c),
-                    c.swapcase(),
-                    re.IGNORECASE | (context.flags & re.ASCII),
-                )
-                is not None
-                and not chars_not_in_alphabet(alphabet, c.swapcase())
-            ):
-                # We do the explicit check for swapped-case matching because
-                # eg 'ß'.upper() == 'SS' and ignorecase doesn't match it.
-                return st.sampled_from([c, c.swapcase()])
             return st.just(c)
 
         elif code == sre.NOT_LITERAL:
             # Regex '[^a]' (negation of a single char)
-            c = to_char(value)
             if not is_unicode:
+                c = to_char(value)
                 # bytes patterns case-fold ASCII letters only, like bytes.swapcase()
                 blacklist = {c, c.swapcase()} if context.flags & re.IGNORECASE else {c}
                 return BINARY_CHAR.filter(lambda b: b not in blacklist)
 
-            strategy = _intervals_to_strategy(
-                unwrap_strategies(alphabet).intervals - IntervalSet.from_string(c),
-                description=f"The negated literal {c!r}",
-            )
-            if context.flags & re.IGNORECASE:
-                # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
-                # 'k' matches the Kelvin sign '\u212a'.  So we ask the regex engine.
-                loc_flags = context.flags & (re.IGNORECASE | re.ASCII)
-                return strategy.filter(
-                    re.compile(f"[^{re.escape(c)}]", loc_flags).fullmatch
-                )
-            return strategy
+            return recurse((sre.IN, [(sre.NEGATE, None), (sre.LITERAL, value)]))
 
         elif code == sre.CATEGORY:  # pragma: no cover  # python 3.16+
             # For single-element category regexes like '\w' or '[\w]', python 3.16+
